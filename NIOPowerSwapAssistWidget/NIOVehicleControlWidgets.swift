@@ -114,7 +114,9 @@ enum ControlCenterActionError: LocalizedError, Equatable {
 
 private enum ControlCenterKeychainStorage {
   static let service = "com.shuto.happyvalley.vehicle-backend"
-  static let accessGroup = "A8686RABF4.com.shuto.happyvalley.shared"
+  static var accessGroup: String? {
+    SharedKeychainGroupResolver.resolve()
+  }
   static let baseURLAccount = "vehicle-backend-base-url"
   static let apiKeyAccount = "vehicle-backend-api-key"
   static let controlKeyAccount = "vehicle-control-api-key"
@@ -160,25 +162,27 @@ private enum ControlCenterKeychainStorage {
     service: String = service,
     accessGroup: String? = accessGroup
   ) -> String? {
-    var query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: account,
-      kSecReturnData as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-    ]
-    if let accessGroup {
-      query[kSecAttrAccessGroup as String] = accessGroup
+    let groups: [String?] = accessGroup != nil ? [accessGroup, nil] : [nil]
+    for group in groups {
+      var query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: service,
+        kSecAttrAccount as String: account,
+        kSecReturnData as String: true,
+        kSecMatchLimit as String: kSecMatchLimitOne,
+      ]
+      if let group { query[kSecAttrAccessGroup as String] = group }
+      var item: CFTypeRef?
+      let status = SecItemCopyMatching(query as CFDictionary, &item)
+      guard status == errSecSuccess,
+        let data = item as? Data,
+        let value = String(data: data, encoding: .utf8)
+      else {
+        continue
+      }
+      return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    var item: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &item)
-    guard status == errSecSuccess,
-      let data = item as? Data,
-      let value = String(data: data, encoding: .utf8)
-    else {
-      return nil
-    }
-    return value.trimmingCharacters(in: .whitespacesAndNewlines)
+    return nil
   }
 
   static func writeString(
@@ -203,7 +207,15 @@ private enum ControlCenterKeychainStorage {
     var addQuery = query
     addQuery[kSecValueData as String] = data
     addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    SecItemAdd(addQuery as CFDictionary, nil)
+    let status = SecItemAdd(addQuery as CFDictionary, nil)
+    if status == errSecMissingEntitlement, accessGroup != nil {
+      // Shared group not authorized by this signature; retry with the default group.
+      var fallback = query
+      fallback.removeValue(forKey: kSecAttrAccessGroup as String)
+      fallback[kSecValueData as String] = data
+      fallback[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+      SecItemAdd(fallback as CFDictionary, nil)
+    }
   }
 }
 
