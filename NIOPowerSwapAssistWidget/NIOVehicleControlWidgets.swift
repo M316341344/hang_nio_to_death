@@ -112,10 +112,52 @@ enum ControlCenterActionError: LocalizedError, Equatable {
   }
 }
 
+/// Resolves the shared Keychain group against the actual signing team at runtime.
+/// Kept local to this file because it is compiled into a different target than
+/// NIOPowerSwapAssistWidget.swift. Mirrors BackendSettingsStore's resolver.
+private enum VehicleControlKeychainResolver {
+  static func resolve() -> String? {
+    guard let prefix = detectTeamIdentifierPrefix() else { return nil }
+    return "\(prefix).com.shuto.happyvalley.shared"
+  }
+
+  private static func detectTeamIdentifierPrefix() -> String? {
+    let service = "com.shuto.happyvalley.keychain-prefix-probe"
+    let account = "team-prefix-probe"
+    let baseQuery: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account,
+    ]
+    var addQuery = baseQuery
+    addQuery[kSecValueData as String] = Data("probe".utf8)
+    let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+    if addStatus != errSecSuccess && addStatus != errSecDuplicateItem { return nil }
+
+    var getQuery = baseQuery
+    getQuery[kSecReturnAttributes as String] = true
+    getQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+    var item: CFTypeRef?
+    guard SecItemCopyMatching(getQuery as CFDictionary, &item) == errSecSuccess,
+      let attrs = item as? [String: Any],
+      let group = attrs[kSecAttrAccessGroup as String] as? String
+    else { return nil }
+
+    let bundleID = Bundle.main.bundleIdentifier ?? ""
+    if !bundleID.isEmpty, group.hasSuffix(".\(bundleID)") {
+      return String(group.dropLast(bundleID.count + 1))
+    }
+    if let firstDot = group.firstIndex(of: ".") {
+      return String(group[group.startIndex..<firstDot])
+    }
+    return nil
+  }
+}
+
 private enum ControlCenterKeychainStorage {
   static let service = "com.shuto.happyvalley.vehicle-backend"
   static var accessGroup: String? {
-    SharedKeychainGroupResolver.resolve()
+    VehicleControlKeychainResolver.resolve()
   }
   static let baseURLAccount = "vehicle-backend-base-url"
   static let apiKeyAccount = "vehicle-backend-api-key"
