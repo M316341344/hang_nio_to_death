@@ -15,10 +15,6 @@ on:
           - macos-14
           - macos-latest
 
-concurrency:
-  group: ios-unsigned-ipa
-  cancel-in-progress: true
-
 jobs:
   unsigned-ipa:
     name: Build unsigned IPA
