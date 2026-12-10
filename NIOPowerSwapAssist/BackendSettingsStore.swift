@@ -6,7 +6,7 @@ final class BackendSettingsStore {
     static let shared = BackendSettingsStore()
 
     private static let sharedKeychainService = "com.shuto.happyvalley.vehicle-backend"
-    private static let sharedKeychainAccessGroup = "A8686RABF4.com.shuto.happyvalley.shared"
+    private static let sharedKeychainSuffix = "com.shuto.happyvalley.shared"
 
     private let defaults: UserDefaults
     private let keychainService: String
@@ -23,14 +23,60 @@ final class BackendSettingsStore {
     init(
         defaults: UserDefaults = .standard,
         keychainService: String? = nil,
-        keychainAccessGroup: String? = BackendSettingsStore.sharedKeychainAccessGroup
+        keychainAccessGroup: String? = nil
     ) {
         self.defaults = defaults
         permitsLegacyMigration = keychainService == nil
         legacyKeychainService = "\(Bundle.main.bundleIdentifier ?? "NIOPowerSwapAssist").vehicle-backend"
         self.keychainService = keychainService ?? Self.sharedKeychainService
-        self.keychainAccessGroup = keychainService == nil ? keychainAccessGroup : nil
+        // Resolve the shared Keychain group against the *actual* signing team at runtime.
+        // Previously this was hard-coded to the upstream author's Team ID (A8686RABF4),
+        // which breaks with errSecMissingEntitlement (-34018) when the app is re-signed
+        // with a different Apple ID (e.g. side-loaded via Sideloadly/AltStore).
+        let resolvedGroup = keychainAccessGroup ?? Self.resolveSharedKeychainAccessGroup()
+        self.keychainAccessGroup = keychainService == nil ? resolvedGroup : nil
         if permitsLegacyMigration { migrateLegacyConfigurationIfNeeded() }
+    }
+
+    /// Derive the current AppIdentifierPrefix from a probe Keychain item written without
+    /// an explicit access group. iOS stores such items under "<TeamID>.<bundle-id>", so
+    /// stripping the bundle-id suffix yields the real Team ID for this signature.
+    /// Falls back to nil (default group) if probing fails, which still allows saving.
+    private static func resolveSharedKeychainAccessGroup() -> String? {
+        guard let teamPrefix = detectTeamIdentifierPrefix() else { return nil }
+        return "\(teamPrefix).\(sharedKeychainSuffix)"
+    }
+
+    private static func detectTeamIdentifierPrefix() -> String? {
+        let service = "com.shuto.happyvalley.keychain-prefix-probe"
+        let account = "team-prefix-probe"
+        let baseQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        var addQuery = baseQuery
+        addQuery[kSecValueData as String] = Data("probe".utf8)
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        if addStatus != errSecSuccess && addStatus != errSecDuplicateItem { return nil }
+
+        var getQuery = baseQuery
+        getQuery[kSecReturnAttributes as String] = true
+        getQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(getQuery as CFDictionary, &item) == errSecSuccess,
+              let attrs = item as? [String: Any],
+              let group = attrs[kSecAttrAccessGroup as String] as? String else { return nil }
+
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        if !bundleID.isEmpty, group.hasSuffix(".\(bundleID)") {
+            return String(group.dropLast(bundleID.count + 1))
+        }
+        // Some profiles report just the team prefix followed by ".com..." - last resort.
+        if let firstDot = group.firstIndex(of: ".") {
+            return String(group[group.startIndex..<firstDot])
+        }
+        return nil
     }
 
     var baseURLString: String {
@@ -222,6 +268,22 @@ final class BackendSettingsStore {
         account: String,
         accessGroup: String?
     ) throws -> Data? {
+        if let data = try readKeychainOnce(service: service, account: account, accessGroup: accessGroup) {
+            return data
+        }
+        // Fallback: an item may have been written to the default group when the
+        // shared access group was not authorized by the signing profile.
+        if accessGroup != nil {
+            return try readKeychainOnce(service: service, account: account, accessGroup: nil)
+        }
+        return nil
+    }
+
+    private func readKeychainOnce(
+        service: String,
+        account: String,
+        accessGroup: String?
+    ) throws -> Data? {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -240,6 +302,27 @@ final class BackendSettingsStore {
     }
 
     private func writeKeychainData(
+        _ data: Data,
+        service: String,
+        account: String,
+        accessGroup: String?
+    ) throws {
+        // Try the requested group first; if the signing profile does not authorize it
+        // (common with free-Apple-ID side loads), retry without an access group so the
+        // value still lands in the app's default Keychain.
+        do {
+            try writeKeychainOnce(data, service: service, account: account, accessGroup: accessGroup)
+            return
+        } catch let error as KeychainError where error.status == errSecMissingEntitlement {
+            if accessGroup != nil {
+                try writeKeychainOnce(data, service: service, account: account, accessGroup: nil)
+                return
+            }
+            throw error
+        }
+    }
+
+    private func writeKeychainOnce(
         _ data: Data,
         service: String,
         account: String,
