@@ -1,0 +1,127 @@
+name: iOS
+
+on:
+  # Only manual triggers: fork repositories often keep push-triggered runs
+  # stuck in "queued" until they are explicitly approved in the UI.
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label (switch if the job stays queued)"
+        required: true
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-14
+          - macos-latest
+
+concurrency:
+  group: ios-unsigned-ipa
+  cancel-in-progress: true
+
+jobs:
+  unsigned-ipa:
+    name: Build unsigned IPA
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select newest installed Xcode
+        run: |
+          set -euo pipefail
+          XCODE_PATH="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          echo "Using $XCODE_PATH"
+          sudo xcode-select -s "$XCODE_PATH"
+          xcodebuild -version
+
+      - name: Install CocoaPods dependencies
+        run: pod install
+
+      # The repo ships shared schemes for TV/Watch/Widget/Tests but not for the
+      # main app. xcodebuild usually auto-creates one; if it does not, create a
+      # shared scheme explicitly via the xcodeproj gem (bundled with CocoaPods).
+      - name: Ensure main app scheme exists
+        # NOTE: the RUBY heredoc terminator below MUST start at column zero
+        # inside the rendered shell script (indentation inside YAML is
+        # relative, so heredoc lines share the step's base indentation).
+        run: |
+          set -euo pipefail
+          if xcodebuild -list -workspace NIOPowerSwapAssist.xcworkspace | grep -qE "^[[:space:]]+NIOPowerSwapAssist[[:space:]]*$"; then
+            echo "Main app scheme already available."
+          else
+            echo "Main app scheme missing, creating a shared one..."
+          ruby <<'RUBY'
+          begin
+            require 'xcodeproj'
+            project_path = 'NIOPowerSwapAssist.xcodeproj'
+            project = Xcodeproj::Project.open(project_path)
+            target = project.targets.find { |t| t.name == 'NIOPowerSwapAssist' }
+            abort 'NIOPowerSwapAssist target not found' unless target
+            scheme = Xcodeproj::XCScheme.new
+            scheme.add_build_target(target)
+            scheme.set_launch_target(target)
+            scheme.save_as(project_path, 'NIOPowerSwapAssist', true)
+            puts 'Shared scheme created.'
+          rescue => e
+            warn "Scheme creation failed: #{e.message}"
+            warn 'Falling back to xcodebuild scheme auto-creation.'
+          end
+          RUBY
+          fi
+          xcodebuild -list -workspace NIOPowerSwapAssist.xcworkspace
+
+      - name: Build Release for generic iOS device (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -workspace NIOPowerSwapAssist.xcworkspace \
+            -scheme NIOPowerSwapAssist \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            ENABLE_USER_SCRIPT_SANDBOXING=NO 2>&1 | tail -n 400
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          PRODUCTS_DIR="build/Build/Products/Release-iphoneos"
+          APP_PATH="$PRODUCTS_DIR/NIOPowerSwapAssist.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "App bundle not found under $PRODUCTS_DIR:"
+            ls -la "$PRODUCTS_DIR" || true
+            exit 1
+          fi
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist" 2>/dev/null || echo "1.0")
+          rm -rf Payload unsigned
+          mkdir Payload unsigned
+          cp -R "$APP_PATH" Payload/
+          # Remove any stray provisioning profiles; Sideloadly injects fresh ones.
+          find Payload -name "*.mobileprovision" -delete
+          IPA_NAME="NIOPowerSwapAssist-${VERSION}-unsigned.ipa"
+          zip -qry "unsigned/${IPA_NAME}" Payload
+          echo "IPA_NAME=${IPA_NAME}" >> "$GITHUB_ENV"
+          ls -lh unsigned/
+
+      - name: Show embedded extensions (for sideload debugging)
+        run: |
+          set -euo pipefail
+          find Payload -name "*.appex" -maxdepth 3 | sort
+          find Payload -name "Info.plist" -maxdepth 3 | while read -r p; do
+            echo "--- $p"
+            /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleShortVersionString" "$p" 2>/dev/null || true
+          done
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NIOPowerSwapAssist-unsigned-ipa
+          path: unsigned/*.ipa
+          if-no-files-found: error
+          retention-days: 30
