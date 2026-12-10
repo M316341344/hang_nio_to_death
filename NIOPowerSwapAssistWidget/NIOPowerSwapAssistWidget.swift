@@ -9,7 +9,51 @@ private enum SharedBackendStorage {
   static let apiKeyAccount = "vehicle-backend-api-key"
   static let stationIDAccount = "widget-station-id"
   static let stationNameAccount = "widget-station-name"
-  static let keychainAccessGroup = "A8686RABF4.com.shuto.happyvalley.shared"
+  static var keychainAccessGroup: String? {
+    SharedKeychainGroupResolver.resolve()
+  }
+}
+
+/// Resolves the shared Keychain group against the actual signing team at runtime,
+/// so side-loaded builds (re-signed with a different Apple ID) can still read the
+/// configuration written by the main app. Mirrors BackendSettingsStore's resolver.
+enum SharedKeychainGroupResolver {
+  static func resolve() -> String? {
+    guard let prefix = detectTeamIdentifierPrefix() else { return nil }
+    return "\(prefix).com.shuto.happyvalley.shared"
+  }
+
+  private static func detectTeamIdentifierPrefix() -> String? {
+    let service = "com.shuto.happyvalley.keychain-prefix-probe"
+    let account = "team-prefix-probe"
+    let baseQuery: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account,
+    ]
+    var addQuery = baseQuery
+    addQuery[kSecValueData as String] = Data("probe".utf8)
+    let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+    if addStatus != errSecSuccess && addStatus != errSecDuplicateItem { return nil }
+
+    var getQuery = baseQuery
+    getQuery[kSecReturnAttributes as String] = true
+    getQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+    var item: CFTypeRef?
+    guard SecItemCopyMatching(getQuery as CFDictionary, &item) == errSecSuccess,
+      let attrs = item as? [String: Any],
+      let group = attrs[kSecAttrAccessGroup as String] as? String
+    else { return nil }
+
+    let bundleID = Bundle.main.bundleIdentifier ?? ""
+    if !bundleID.isEmpty, group.hasSuffix(".\(bundleID)") {
+      return String(group.dropLast(bundleID.count + 1))
+    }
+    if let firstDot = group.firstIndex(of: ".") {
+      return String(group[group.startIndex..<firstDot])
+    }
+    return nil
+  }
 }
 
 private struct WidgetBackendConfiguration: Sendable {
@@ -47,24 +91,33 @@ private struct WidgetBackendConfiguration: Sendable {
   }
 
   private static func readKeychainString(account: String) throws -> String? {
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: SharedBackendStorage.keychainService,
-      kSecAttrAccount as String: account,
-      kSecAttrAccessGroup as String: SharedBackendStorage.keychainAccessGroup,
-      kSecReturnData as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-    ]
-    var item: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &item)
-    if status == errSecItemNotFound { return nil }
-    guard status == errSecSuccess,
-      let data = item as? Data,
-      let value = String(data: data, encoding: .utf8)
-    else {
-      throw WidgetBackendError.credentialsUnavailable
+    // Prefer the resolved shared group, then fall back to the default group in case
+    // the main app had to write there because the shared group was not authorized.
+    let groups: [String?] = [SharedBackendStorage.keychainAccessGroup, nil]
+    var sawEntitlementError = false
+    for group in groups {
+      var query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: SharedBackendStorage.keychainService,
+        kSecAttrAccount as String: account,
+        kSecReturnData as String: true,
+        kSecMatchLimit as String: kSecMatchLimitOne,
+      ]
+      if let group { query[kSecAttrAccessGroup as String] = group }
+      var item: CFTypeRef?
+      let status = SecItemCopyMatching(query as CFDictionary, &item)
+      if status == errSecItemNotFound { continue }
+      if status == errSecMissingEntitlement { sawEntitlementError = true; continue }
+      guard status == errSecSuccess,
+        let data = item as? Data,
+        let value = String(data: data, encoding: .utf8)
+      else {
+        throw WidgetBackendError.credentialsUnavailable
+      }
+      return value
     }
-    return value
+    if sawEntitlementError { throw WidgetBackendError.credentialsUnavailable }
+    return nil
   }
 }
 
