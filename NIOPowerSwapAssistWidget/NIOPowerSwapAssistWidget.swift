@@ -17,7 +17,7 @@ private enum SharedBackendStorage {
 /// Resolves the shared Keychain group against the actual signing team at runtime,
 /// so side-loaded builds (re-signed with a different Apple ID) can still read the
 /// configuration written by the main app. Mirrors BackendSettingsStore's resolver.
-enum SharedKeychainGroupResolver {
+private enum SharedKeychainGroupResolver {
   static func resolve() -> String? {
     guard let prefix = detectTeamIdentifierPrefix() else { return nil }
     return "\(prefix).com.shuto.happyvalley.shared"
