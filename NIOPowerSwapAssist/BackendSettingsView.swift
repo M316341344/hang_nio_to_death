@@ -132,7 +132,7 @@ struct BackendSettingsView: View {
         }()
         let titleText: String = {
             if !viewModel.isConfigured { return "尚未连接后端" }
-            if viewModel.needsBackendLogin { return "等待蔚来账号登录" }
+            if viewModel.needsBackendLogin { return "等待蔚来 / 乐道账号登录" }
             return "后端已就绪"
         }()
 
@@ -369,9 +369,9 @@ struct BackendSettingsView: View {
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(accent)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("蔚来账号凭证")
+                    Text("蔚来 / 乐道账号凭证")
                         .font(.headline)
-                    Text(needsLogin ? "后端缺少有效 Token，需通过短信登录补齐" : "Token 过期时可随时热更新，无需重启后端")
+                    Text(needsLogin ? "后端缺少有效账号 Token，需通过短信登录补齐" : "Token 过期时可随时热更新，无需重启后端")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -413,7 +413,7 @@ struct BackendSettingsView: View {
             }
             .buttonStyle(TactileScaleButtonStyle(pressedScale: 0.97))
 
-            Text("登录请求由后端代理完成并自动热更新内存凭证，App 本地不会保存蔚来 Token。")
+            Text("登录请求由后端代理完成并自动热更新内存凭证，App 本地不会保存账号 Token。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -433,7 +433,7 @@ struct BackendSettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Label("换电站默认电池档位", systemImage: "battery.100percent.bolt")
                     .font(.headline)
-                Text("换电站顶部只统计匹配档位的可换电池数")
+                Text("换电站顶部只统计匹配档位的可换电池数（蔚来 70/75/100/102/150 · 乐道 60/85 kWh）")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -613,7 +613,7 @@ struct NIOLoginView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(AppPalette.canvas)
-            .navigationTitle("蔚来账号登录")
+            .navigationTitle("蔚来 / 乐道账号登录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -649,7 +649,7 @@ struct NIOLoginView: View {
                     .font(.system(size: 28, weight: .semibold))
                     .foregroundStyle(viewModel.needsBackendLogin ? AppPalette.amber : AppPalette.blue)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(viewModel.needsBackendLogin ? "补全后端蔚来凭证" : "蔚来短信验证码登录")
+                    Text(viewModel.needsBackendLogin ? "补全后端蔚来 / 乐道凭证" : "蔚来 / 乐道短信验证码登录")
                         .font(.headline)
                     Text(viewModel.debugBaseURLString)
                         .font(.caption.monospaced())
@@ -662,7 +662,7 @@ struct NIOLoginView: View {
 
             Text(
                 viewModel.needsBackendLogin
-                    ? "当前后端缺少完整的蔚来车辆凭证。通过短信验证登录后，后端自动托管并热更新凭证，App 本地不保存 Token。"
+                    ? "当前后端缺少完整的蔚来 / 乐道车辆凭证。通过短信验证登录后，后端自动托管并热更新凭证，App 本地不保存 Token。"
                     : "通过后端代理发送短信验证码，登录成功后立即热更新运行中的车辆凭证，无需重启服务。"
             )
             .font(.footnote)
@@ -853,7 +853,7 @@ struct NIOLoginView: View {
         case false:
             VStack(alignment: .leading, spacing: 6) {
                 Label(
-                    hotReloaded ? "登录成功，内存凭证已热更新（持久化失败）" : "蔚来登录成功，但后端写入配置失败",
+                    hotReloaded ? "登录成功，内存凭证已热更新（持久化失败）" : "账号登录成功，但后端写入配置失败",
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .foregroundStyle(AppPalette.amber)
@@ -869,7 +869,7 @@ struct NIOLoginView: View {
         case nil:
             VStack(alignment: .leading, spacing: 6) {
                 Label(
-                    hotReloaded ? "登录成功，后端已热更新凭证（单租户）" : "蔚来登录成功（单租户模式）",
+                    hotReloaded ? "登录成功，后端已热更新凭证（单租户）" : "账号登录成功（单租户模式）",
                     systemImage: "checkmark.circle.fill"
                 )
                 .foregroundStyle(hotReloaded ? AppPalette.green : AppPalette.blue)

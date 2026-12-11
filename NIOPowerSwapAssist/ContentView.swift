@@ -653,7 +653,7 @@ struct ContentView: View {
             ContentUnavailableView {
                 Label("添加换电站", systemImage: "bolt.car")
             } description: {
-                Text("从蔚来 App 请求中复制 cURL，保存后即可刷新电池和费率信息。")
+                Text("从蔚来 / 乐道 App 请求中复制 cURL，保存后即可刷新电池和费率信息。")
             } actions: {
                 Button("添加请求") { showingRequestEditor = true }
                     .buttonStyle(.borderedProminent)

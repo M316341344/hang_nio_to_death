@@ -302,9 +302,9 @@ struct SendRouteToVehicleSheet: View {
 
         var searchPlaceholder: String {
             switch self {
-            case .setOrigin: return "搜索起点位置或蔚来换电站"
-            case .setDestination: return "搜索目的地、商圈或蔚来换电站"
-            case .addWaypoint, .editWaypoint: return "搜索途经地点、服务区或蔚来换电站"
+            case .setOrigin: return "搜索起点位置或换电站"
+            case .setDestination: return "搜索目的地、商圈或换电站"
+            case .addWaypoint, .editWaypoint: return "搜索途经地点、服务区或换电站"
             }
         }
     }
@@ -886,7 +886,7 @@ struct SendRouteToVehicleSheet: View {
                             Spacer()
                             Text(
                                 draft.waypoints.isEmpty
-                                    ? "可搜蔚来换电站（自动计为补能）"
+                                    ? "可搜换电站（自动计为补能）"
                                     : "已添加 \(draft.waypoints.count)/\(RouteDraft.maxWaypoints)"
                             )
                             .font(.caption2)
@@ -1123,8 +1123,8 @@ struct SendRouteToVehicleSheet: View {
                     ProgressView().controlSize(.small)
                     Text(
                         enableEnergyPlanning
-                            ? "正在调用蔚来加电地图规划沿途换电/充电站与单站用时…"
-                            : "正在获取蔚来官方路线与 route_id（不插入自动补能站）…"
+                            ? "正在调用官方加电地图规划沿途换电/充电站与单站用时…"
+                            : "正在获取官方路线与 route_id（不插入自动补能站）…"
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1497,8 +1497,8 @@ struct SendRouteToVehicleSheet: View {
         }
         if isPlanningRoute {
             return enableEnergyPlanning
-                ? "正在获取蔚来官方路线、沿途换电站与各站补能用时…"
-                : "正在获取蔚来官方路线与 route_id（不插入自动补能站）…"
+                ? "正在获取官方路线、沿途换电站与各站补能用时…"
+                : "正在获取官方路线与 route_id（不插入自动补能站）…"
         }
         if let plan = selectedPlan {
             let parts = [
@@ -1560,7 +1560,7 @@ struct SendRouteToVehicleSheet: View {
                             .lineLimit(2)
                     }
                 }
-                Text("蔚来云端已受理，请在车机导航界面确认接收结果。")
+                Text("云端已受理，请在车机导航界面确认接收结果。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 if let routeID = nonEmpty(plannedRoute?.routeID) {
@@ -2072,7 +2072,7 @@ private struct RouteLocationPickerSheet: View {
                     if isSearching || isSearchingStations {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text("正在搜索地点与蔚来换电站…")
+                            Text("正在搜索地点与换电站…")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -2086,7 +2086,7 @@ private struct RouteLocationPickerSheet: View {
 
                     // NIO Official Swap Station matches (with resource_id -> PowerSwap energy stop)
                     if !matchedSwapStations.isEmpty {
-                        Section("蔚来换电站（按换电补能规划）") {
+                        Section("换电站（按换电补能规划）") {
                             ForEach(matchedSwapStations.prefix(8)) { station in
                                 Button {
                                     if let lat = station.latitude, let lon = station.longitude, station.hasValidCoordinates {
@@ -2186,7 +2186,7 @@ private struct RouteLocationPickerSheet: View {
                     }
 
                     if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Section("附近蔚来换电站（按换电补能规划）") {
+                        Section("附近换电站（按换电补能规划）") {
                             if isLoadingNearbyStations {
                                 HStack(spacing: 8) {
                                     ProgressView().controlSize(.small)
@@ -2195,7 +2195,7 @@ private struct RouteLocationPickerSheet: View {
                                         .foregroundStyle(.secondary)
                                 }
                             } else if nearbyStations.isEmpty {
-                                Text("输入地点或换电站关键词开始搜索，支持同时匹配蔚来官方换电站与地图地点。")
+                                Text("输入地点或换电站关键词开始搜索，支持同时匹配官方换电站与地图地点。")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             } else {

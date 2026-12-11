@@ -16,7 +16,7 @@ enum VehicleLiveActivityPlanner {
         now: Date = Date()
     ) -> VehicleLiveActivityPlan? {
         if let order = activeOrders.first {
-            let title = nonEmpty(order.stationName) ?? "蔚来换电站"
+            let title = nonEmpty(order.stationName) ?? "换电站"
             let subtitle = nonEmpty(order.queueStatusText)
                 ?? nonEmpty(order.orderStatusName)
                 ?? "换电排队中"

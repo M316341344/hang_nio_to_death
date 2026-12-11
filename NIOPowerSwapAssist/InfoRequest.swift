@@ -56,16 +56,17 @@ struct InfoRequest: Codable, Equatable, Sendable {
             throw SwapStationError.invalidEnvelope
         }
 
-        let decrypted = try decrypt(ciphertextBase64: envelope.data)
+        let profile = StationAPIProfile.profile(for: url) ?? .nio
+        let decrypted = try decrypt(ciphertextBase64: envelope.data, using: profile)
         return try SwapStationPayloadParser.parse(decrypted)
     }
 
-    private func decrypt(ciphertextBase64: String) throws -> Data {
+    private func decrypt(ciphertextBase64: String, using profile: StationAPIProfile) throws -> Data {
         // These are protocol constants used by the upstream response format, not user credentials.
-        let keyHex = "6b6331245b34315f6670717865673730"
-        let ivHex = "6733514e647469357143456f4656436a"
-        guard let key = keyHex.byteArray,
-              let iv = ivHex.byteArray,
+        let key = Array(profile.responseKey.utf8)
+        let iv = Array(profile.responseIV.utf8)
+        guard key.count == 16,
+              iv.count == 16,
               let encryptedData = Data(base64Encoded: ciphertextBase64) else {
             throw SwapStationError.invalidCiphertext
         }
@@ -79,61 +80,72 @@ struct InfoRequest: Codable, Equatable, Sendable {
     }
 }
 
-enum NIOSwapRequestSigner {
-    private static let supportedHost = "app.nio.com"
-    private static let supportedPathPrefix = "/nio/app/bff/map/resources/v1/swap/"
-    private static let signingSalt = "2bc9b00fdcf8f7ded6d77afdd7077e79"
-
-    /// Unsigned station URL used to remember a station chosen from the backend.
-    static func stationURL(for stationID: String) -> URL? {
-        URL(string: "https://\(supportedHost)\(supportedPathPrefix)\(stationID)")
-    }
-
-    static func stationID(from url: URL?) -> String? {
-        guard let url,
-              url.host?.lowercased() == supportedHost,
-              url.path.hasPrefix(supportedPathPrefix) else { return nil }
-        let suffix = url.path.dropFirst(supportedPathPrefix.count)
-        guard let stationID = suffix.split(separator: "/").first.map(String.init),
-              isValidStationID(stationID) else { return nil }
-        return stationID
-    }
-
-    static func replacingStationID(in url: URL, with stationID: String) throws -> URL {
-        guard url.scheme?.lowercased() == "https",
-              url.host?.lowercased() == supportedHost,
-              url.path.hasPrefix(supportedPathPrefix),
-              isValidStationID(stationID),
-              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            throw NIOSigningError.invalidStationID
+// `StationSignHash` and `StationAPIProfile` live in BatteryModel.swift because
+// the TV target compiles the backend client without CryptoSwift; the digest is
+// implemented here where CryptoSwift is available.
+extension StationSignHash {
+    func digest(_ material: String) -> String {
+        switch self {
+        case .md5: return material.md5()
+        case .sha256: return material.sha256()
         }
-        components.path = supportedPathPrefix + stationID
-        guard let result = components.url else { throw NIOSigningError.invalidURL }
-        return result
+    }
+}
+
+enum NIOSwapRequestSigner {
+    /// Unsigned station URL used to remember a station chosen from the backend.
+    /// Without an explicit brand the profile is picked from the ID namespace so
+    /// `PS-NIO-` and `PS-ONVO-` keys both resolve to their own host.
+    static func stationURL(for stationID: String, brand: VehicleBrand? = nil) -> URL? {
+        guard isSafeStationKey(stationID) else { return nil }
+        let profile = brand?.stationAPIProfile
+            ?? (StationAPIProfile.all.first { $0.ownsStationID(stationID) })
+            ?? .nio
+        return URL(string: "https://\(profile.host)\(profile.pathPrefix)\(stationID)")
     }
 
-    private static func isValidStationID(_ value: String) -> Bool {
-        value.hasPrefix("PS-NIO-")
-            && value.count <= 128
+    /// Backend-issued keys have always been trusted verbatim here; this keeps
+    /// that behaviour while refusing anything that could escape the path.
+    static func isSafeStationKey(_ value: String) -> Bool {
+        !value.isEmpty && value.count <= 128
             && value.unicodeScalars.allSatisfy {
                 CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_"
             }
     }
 
-    /// Refreshes `timestamp` and `sign` for the verified NIO BFF swap endpoint.
+    static func stationID(from url: URL?) -> String? {
+        guard let profile = StationAPIProfile.profile(for: url) else { return nil }
+        return profile.stationID(from: url)
+    }
+
+    static func replacingStationID(in url: URL, with stationID: String) throws -> URL {
+        guard url.scheme?.lowercased() == "https",
+              let profile = StationAPIProfile.profile(for: url),
+              profile.isValidStationID(stationID),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw NIOSigningError.invalidStationID
+        }
+        components.path = profile.pathPrefix + stationID
+        guard let result = components.url else { throw NIOSigningError.invalidURL }
+        return result
+    }
+
+    /// Refreshes `timestamp` and `sign` for a verified brand station endpoint.
     /// Other endpoints are returned unchanged so an unverified rule is never applied accidentally.
     static func signedURLIfSupported(
         _ url: URL,
         headers: [String: String],
         timestamp: Int = Int(Date().timeIntervalSince1970)
     ) throws -> URL {
-        guard url.host?.lowercased() == supportedHost,
-              url.path.hasPrefix(supportedPathPrefix) else {
-            return url
-        }
+        guard let profile = StationAPIProfile.profile(for: url) else { return url }
 
         guard url.scheme?.lowercased() == "https" else {
             throw NIOSigningError.invalidURL
+        }
+        guard let signingSalt = profile.signingSalt else {
+            // ONVO's salt is deliberately not bundled with the client; replaying
+            // a captured ONVO request would need a signature we cannot produce.
+            throw NIOSigningError.brandRequiresBackend(brand: profile.brand)
         }
         guard let authorization = headers.first(where: {
             $0.key.caseInsensitiveCompare("Authorization") == .orderedSame
@@ -157,6 +169,12 @@ enum NIOSwapRequestSigner {
             $0.name.caseInsensitiveCompare("timestamp") != .orderedSame
         }
         unsignedItems.append(URLQueryItem(name: "timestamp", value: String(timestamp)))
+        if let extra = profile.signHash.queryItem,
+           !unsignedItems.contains(where: {
+               $0.name.caseInsensitiveCompare(extra.name) == .orderedSame
+           }) {
+            unsignedItems.append(URLQueryItem(name: extra.name, value: extra.value))
+        }
 
         guard unsignedItems.allSatisfy({ item in
             !item.name.contains("&") && !item.name.contains("=") &&
@@ -167,15 +185,19 @@ enum NIOSwapRequestSigner {
 
         let canonicalQuery = unsignedItems.enumerated()
             .sorted { lhs, rhs in
-                if lhs.element.name == rhs.element.name { return lhs.offset < rhs.offset }
-                return lhs.element.name < rhs.element.name
+                if lhs.element.name != rhs.element.name {
+                    return lhs.element.name < rhs.element.name
+                }
+                let lhsValue = lhs.element.value ?? ""
+                let rhsValue = rhs.element.value ?? ""
+                return lhsValue == rhsValue ? lhs.offset < rhs.offset : lhsValue < rhsValue
             }
             .map { "\($0.element.name)=\($0.element.value ?? "")" }
             .joined(separator: "&")
 
         let normalizedAuthorization = "Bearer \(parts[1])"
         let signText = "GET\(url.path)?\(canonicalQuery)\(signingSalt)\(normalizedAuthorization)"
-        let sign = signText.md5()
+        let sign = profile.signHash.digest(signText)
 
         components.queryItems = unsignedItems + [URLQueryItem(name: "sign", value: sign)]
         guard let signedURL = components.url else { throw NIOSigningError.invalidURL }
@@ -189,6 +211,7 @@ enum NIOSigningError: LocalizedError, Equatable {
     case invalidURL
     case invalidQuery
     case invalidStationID
+    case brandRequiresBackend(brand: VehicleBrand)
 
     var errorDescription: String? {
         switch self {
@@ -197,6 +220,8 @@ enum NIOSigningError: LocalizedError, Equatable {
         case .invalidURL: return "换电站请求地址无法用于自动签名。"
         case .invalidQuery: return "换电站请求参数包含无法签名的字符。"
         case .invalidStationID: return "后端返回的换电站 ID 无法用于当前请求模板。"
+        case .brandRequiresBackend(let brand):
+            return "\(brand.displayLabel) 换电站需经自托管后端读取（乐道签名盐值不下发到客户端）。请先在设置中配置并启用后端。"
         }
     }
 }
@@ -298,6 +323,7 @@ enum SwapStationPayloadParser {
                 .replacingOccurrences(of: ")", with: "") ?? ""
             let type = batteryType(
                 series: raw.batteryCapSeries,
+                capLevel: raw.batteryCapLevel,
                 batteryID: batteryID,
                 description: description
             )
@@ -342,6 +368,7 @@ enum SwapStationPayloadParser {
 
     private static func batteryType(
         series: Int?,
+        capLevel: Int?,
         batteryID: String,
         description: String
     ) -> String {
@@ -349,6 +376,7 @@ enum SwapStationPayloadParser {
         case 0: return "70 kWh"
         case 3: return "75 kWh"
         case 2: return "100 kWh"
+        case 8: return "102 kWh"
         default: break
         }
 
@@ -362,10 +390,22 @@ enum SwapStationPayloadParser {
         if compactDescription.contains("150") { return "150 kWh" }
         if compactDescription.contains("102") { return "102 kWh" }
         if compactDescription.contains("100") { return "100 kWh" }
+        // ONVO (Alps) packs are 60/85 kWh; NIO stations never report these.
+        if compactDescription.contains("85") { return "85 kWh" }
         if compactDescription.contains("75") {
             return batteryID.hasPrefix("P007") ? "70 kWh" : "75 kWh"
         }
+        if compactDescription.contains("60") { return "60 kWh" }
         if compactDescription.contains("70") { return "70 kWh" }
+
+        // Last resort for shared 4th-gen stations whose payload omits the text:
+        // `battery_cap_level` 5/6/8 mark the 60/85/102 kWh packs.
+        switch capLevel {
+        case 5: return "60 kWh"
+        case 6: return "85 kWh"
+        case 8: return "102 kWh"
+        default: break
+        }
         return description
     }
 
@@ -452,6 +492,7 @@ private struct BatteryGroup: Decodable {
 private struct BatteryDTO: Decodable {
     let batteryID: String?
     let batteryCapSeries: Int?
+    let batteryCapLevel: Int?
     let progress: FlexibleDouble
     let lowerCaseDescription: String?
     let chargingTimeDescription: FlexibleInt
@@ -461,6 +502,7 @@ private struct BatteryDTO: Decodable {
     enum CodingKeys: String, CodingKey {
         case batteryID = "battery_id"
         case batteryCapSeries = "battery_cap_series"
+        case batteryCapLevel = "battery_cap_level"
         case progress
         case lowerCaseDescription = "lower_case_desc"
         case chargingTimeDescription = "charging_time_desc"
@@ -472,6 +514,7 @@ private struct BatteryDTO: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         batteryID = try? container.decode(String.self, forKey: .batteryID)
         batteryCapSeries = (try? container.decode(FlexibleInt.self, forKey: .batteryCapSeries))?.value
+        batteryCapLevel = (try? container.decode(FlexibleInt.self, forKey: .batteryCapLevel))?.value
         progress = (try? container.decode(FlexibleDouble.self, forKey: .progress)) ?? .zero
         lowerCaseDescription = try? container.decode(String.self, forKey: .lowerCaseDescription)
         chargingTimeDescription = (try? container.decode(FlexibleInt.self, forKey: .chargingTimeDescription)) ?? .zero
@@ -589,20 +632,5 @@ private struct FlexibleString: Decodable {
         if let value = try? container.decode(Double.self) { self.value = String(value); return }
         if let value = try? container.decode(Int.self) { self.value = String(value); return }
         self.value = ""
-    }
-}
-
-extension String {
-    fileprivate var byteArray: [UInt8]? {
-        guard count.isMultiple(of: 2) else { return nil }
-        var bytes: [UInt8] = []
-        var cursor = startIndex
-        while cursor < endIndex {
-            let next = index(cursor, offsetBy: 2)
-            guard let byte = UInt8(self[cursor..<next], radix: 16) else { return nil }
-            bytes.append(byte)
-            cursor = next
-        }
-        return bytes
     }
 }

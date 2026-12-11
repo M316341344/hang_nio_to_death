@@ -66,7 +66,7 @@ struct VehicleDetailView: View {
 
                 if viewModel.isConfigured && viewModel.needsBackendLogin && viewModel.dashboard != nil {
                     HStack(spacing: 12) {
-                        Label("后端配置不完整，需登录蔚来账号", systemImage: "person.crop.circle.badge.exclamationmark")
+                        Label("后端配置不完整，需登录蔚来 / 乐道账号", systemImage: "person.crop.circle.badge.exclamationmark")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(.orange)
                         Spacer(minLength: 8)
@@ -92,9 +92,9 @@ struct VehicleDetailView: View {
                     locationSection(dashboard)
                 } else if viewModel.isConfigured && viewModel.needsBackendLogin {
                     ContentUnavailableView {
-                        Label("需要登录蔚来账号", systemImage: "person.crop.circle.badge.exclamationmark")
+                        Label("需要登录蔚来 / 乐道账号", systemImage: "person.crop.circle.badge.exclamationmark")
                     } description: {
-                        Text("当前后端配置不完整（缺少蔚来车辆凭证），请先通过短信验证码登录以完成配置。")
+                        Text("当前后端配置不完整（缺少蔚来 / 乐道车辆凭证），请先通过短信验证码登录以完成配置。")
                     } actions: {
                         Button("短信验证码登录") {
                             viewModel.presentLoginSheet()

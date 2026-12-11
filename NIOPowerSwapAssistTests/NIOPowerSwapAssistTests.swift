@@ -137,6 +137,92 @@ struct NIOPowerSwapAssistTests {
         )
     }
 
+    @Test func onvoStationTemplateTargetsAlpsHostAndRefusesLocalSigning() throws {
+        let alpsURL = try #require(URL(string:
+            "https://app-alps.nio.com/alps/app/bff/map/resources/v1/swap/PS-ONVO-abc?region=cn&app_id=1"
+        ))
+        #expect(StationAPIProfile.profile(for: alpsURL)?.brand == VehicleBrand.onvo)
+        #expect(NIOSwapRequestSigner.stationID(from: alpsURL) == "PS-ONVO-abc")
+
+        // The ONVO signing salt is deliberately not bundled with the client, so a
+        // captured ONVO request must be replayed through the self-hosted backend
+        // rather than sent with a signature this app cannot compute.
+        #expect(throws: NIOSigningError.brandRequiresBackend(brand: .onvo)) {
+            try NIOSwapRequestSigner.signedURLIfSupported(
+                alpsURL,
+                headers: ["Authorization": "Bearer test-token"],
+                timestamp: 1_234_567_890
+            )
+        }
+
+        let onvoTemplate = try #require(NIOSwapRequestSigner.stationURL(for: "PS-ONVO-abc"))
+        #expect(onvoTemplate.host == "app-alps.nio.com")
+        #expect(onvoTemplate.path == "/alps/app/bff/map/resources/v1/swap/PS-ONVO-abc")
+        // Shared swap network: NIO identifiers keep the NIO host.
+        #expect(NIOSwapRequestSigner.stationURL(for: "PS-NIO-abc")?.host == "app.nio.com")
+    }
+
+    @Test func onvoRequestTemplateReplacesStationIDWithinAlpsPrefix() throws {
+        let source = try #require(URL(string:
+            "https://app-alps.nio.com/alps/app/bff/map/resources/v1/swap/PS-ONVO-old?region=cn"
+        ))
+        let replaced = try InfoRequest(url: source, headers: [:])
+            .replacingStationID("PS-ONVO-6f21c1aa")
+        #expect(replaced.url?.path == "/alps/app/bff/map/resources/v1/swap/PS-ONVO-6f21c1aa")
+        #expect(replaced.url?.query == "region=cn")
+        #expect(NIOSwapRequestSigner.stationID(from: replaced.url) == "PS-ONVO-6f21c1aa")
+    }
+
+    @Test func onvoProfileUsesAlpsProtocolConstantsAndSha256() {
+        let onvo = StationAPIProfile.onvo
+        #expect(onvo.brand == .onvo)
+        #expect(onvo.host == "app-alps.nio.com")
+        #expect(onvo.pathPrefix == "/alps/app/bff/map/resources/v1/swap/")
+        #expect(onvo.signHash == .sha256)
+        #expect(onvo.signingSalt == nil)
+        #expect(onvo.responseKey == "dx5$[q2_g89m$]x6")
+        #expect(onvo.responseIV == "pdldkqk0squnOcvb")
+        #expect(onvo.isValidStationID("PS-ONVO-1"))
+        #expect(onvo.isValidStationID("PS-NIO-1"))
+
+        #expect(StationAPIProfile.nio.signHash == .md5)
+        #expect(StationAPIProfile.nio.signingSalt == "2bc9b00fdcf8f7ded6d77afdd7077e79")
+        #expect(VehicleBrand.onvo.stationAPIProfile.brand == VehicleBrand.onvo)
+        #expect(VehicleBrand.unknown.stationAPIProfile.brand == VehicleBrand.nio)
+        #expect(StationSignHash.sha256.digest("abc")
+            == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        // SHA256 requests announce the digest in the query, exactly like the
+        // backend does, so the upstream verifier picks the same algorithm.
+        #expect(StationSignHash.md5.queryItem == nil)
+        #expect(StationSignHash.sha256.queryItem?.name == "hash_type")
+        #expect(StationSignHash.sha256.queryItem?.value == "sha256")
+    }
+
+    @Test func onvoBrandDetectionMatchesAndroidHeuristic() {
+        #expect(VehicleBrand.detect(modelType: "L60", displayName: nil) == .onvo)
+        #expect(VehicleBrand.detect(modelType: "l90", displayName: nil) == .onvo)
+        #expect(VehicleBrand.detect(modelType: "ONVO-L60", displayName: nil) == .onvo)
+        #expect(VehicleBrand.detect(modelType: nil, displayName: "我的乐道") == .onvo)
+        #expect(VehicleBrand.detect(modelType: "ET5T", displayName: "小蔚") == .nio)
+        #expect(VehicleBrand.detect(modelType: nil, displayName: nil) == .unknown)
+        #expect(VehicleBrand.onvo.displayLabel == "乐道 ONVO")
+        #expect(VehicleBrand.onvo.fallbackVehicleTitle == "我的乐道")
+    }
+
+    @Test func batteryCatalogCoversOnvoPacksAlongsideNio() {
+        #expect(BatteryTierCatalog.groupName(forBatteryType: "标准续航电池包（60kWh）") == "60 kWh")
+        #expect(BatteryTierCatalog.groupName(forBatteryType: "长续航电池包（85kWh）") == "85 kWh")
+        #expect(BatteryTierCatalog.groupName(forBatteryType: "70/75kWh") == "70/75 kWh")
+        #expect(BatteryTierCatalog.label(capacityKwh: 60) == "60 kWh")
+        #expect(BatteryTierCatalog.label(capacityKwh: 85) == "85 kWh")
+        #expect(BatteryTierCatalog.label(capacityKwh: nil) == "其他电池")
+        #expect(BatteryTierCatalog.sortRank("60 kWh") < BatteryTierCatalog.sortRank("85 kWh"))
+        #expect(BatteryTierCatalog.sortRank("85 kWh") < BatteryTierCatalog.sortRank("70 kWh"))
+        #expect(StationViewModel.batteryFilterOptions.contains("60 kWh"))
+        #expect(StationViewModel.batteryFilterOptions.contains("85 kWh"))
+        #expect(StationViewModel.batteryFilterOptions.first == "全部")
+    }
+
     @Test func payloadParserHandlesShortIDsAndFlexibleValues() throws {
         let payload = """
         {
@@ -235,6 +321,33 @@ struct NIOPowerSwapAssistTests {
         #expect(batteries.map(\.id) == ["slot-1", "slot-2", "slot-3", "slot-4", "P007LEGACY"])
         #expect(batteries.map(\.batteryType) == ["70 kWh", "75 kWh", "100 kWh", "70/75 kWh", "70 kWh"])
         #expect(batteries.map(\.groupName) == ["70 kWh", "75 kWh", "100 kWh", "70/75 kWh", "70 kWh"])
+    }
+
+    /// ONVO stations are served from the shared swap payload: the 60/85 kWh
+    /// packs are tagged with `battery_cap_level` 5 and 6 and carry a bucket
+    /// titled "其他 (2)".
+    @Test func payloadParserRecognisesOnvoPacksFromSharedStationPayload() throws {
+        let payload = """
+        {
+          "battery": {
+            "battery_cap_level_sort_list": [
+              {"battery_list":[
+                {"battery_cap_level":1,"lower_case_desc":"(70/75kWh)","progress":100,"battery_occupied":false,"slot_id":1}
+              ]},
+              {"battery_tab_name":"其他 (2)","battery_list":[
+                {"battery_cap_level":5,"lower_case_desc":"(60kWh)","battery_cap_series_desc":"乐道标准续航级","progress":100,"battery_occupied":false,"slot_id":2},
+                {"battery_cap_level":6,"lower_case_desc":"(85kWh)","battery_cap_series_desc":"乐道长续航级","progress":74.6,"battery_occupied":false,"slot_id":3}
+              ]}
+            ]
+          }
+        }
+        """
+
+        let batteries = try SwapStationPayloadParser.parse(Data(payload.utf8)).batteries
+        #expect(batteries.map(\.slotID) == [1, 2, 3])
+        #expect(batteries.map(\.batteryType) == ["70/75 kWh", "60 kWh", "85 kWh"])
+        #expect(batteries.map(\.groupName) == ["70/75 kWh", "60 kWh", "85 kWh"])
+        #expect(batteries[2].progressText == "75%")
     }
 
     @Test func missingInventoryReportsSafeFieldWithoutPayloadContents() {
@@ -499,6 +612,8 @@ struct NIOPowerSwapAssistTests {
         #expect(makeProfile(displayName: "我的ES6", modelType: "ES6").displayTitle == "我的ES6")
         #expect(makeProfile(displayName: nil, modelType: "ES6").displayTitle == "NIO ES6")
         #expect(makeProfile(displayName: "   ", modelType: "").displayTitle == "我的蔚来")
+        #expect(makeProfile(displayName: nil, modelType: "L60").displayTitle == "乐道 L60")
+        #expect(makeProfile(displayName: "小乐", modelType: "L60").displayTitle == "小乐")
         #expect(makeProfile(displayName: nil, modelType: "ES6").bundledArtworkAssetName == nil)
         #expect(makeProfile(displayName: nil, modelType: "et5t").bundledArtworkAssetName == "ET5TTouringSide")
         #expect(makeProfile(displayName: nil, modelType: nil).localizedColorName == nil)
@@ -1045,6 +1160,41 @@ struct NIOPowerSwapAssistTests {
         #expect(dashboard.chargingCurrent == 32.5)
         #expect(dashboard.chargeLimitPercent == 95)
         #expect(dashboard.batterySampledAt == Date(timeIntervalSince1970: 1_700_000_002))
+    }
+
+    /// ONVO (乐道) vehicles have no NIO widget-info payload. The status endpoint
+    /// alone must still produce a usable dashboard instead of failing the whole
+    /// refresh.
+    @Test func dashboardBuildsFromStatusAloneWhenWidgetIsUnavailable() throws {
+        let statusJSON = """
+        {
+          "result_code": "success",
+          "data": {
+            "vehicle_id": "vehicle-onvo",
+            "soc_status": {
+              "soc": 84.0,
+              "remaining_range": 418.0,
+              "charge_state": 0
+            }
+          }
+        }
+        """
+        let status = try JSONDecoder().decode(
+            NIOVehicleStatusResponse.self,
+            from: Data(statusJSON.utf8)
+        )
+        let configuration = try BackendConfiguration(
+            baseURLString: "https://vehicle.example.com",
+            apiKey: String(repeating: "c", count: 64)
+        )
+
+        let dashboard = try BackendClient(configuration: configuration)
+            .makeDashboard(status: status, widget: nil)
+        #expect(dashboard.vehicleID == "vehicle-onvo")
+        #expect(dashboard.stateOfCharge == 84)
+        #expect(dashboard.remainingRange == 418)
+        #expect(dashboard.lockStatusCode == nil)
+        #expect(!dashboard.isConnected)
     }
 
     @Test func vehicleHistoryDecodesBackendTimestampAndFields() throws {

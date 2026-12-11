@@ -241,10 +241,15 @@ struct VehicleProfile: Codable, Equatable, Sendable {
         }
     }
 
+    var brand: VehicleBrand {
+        VehicleBrand.detect(modelType: modelType, displayName: displayName)
+    }
+
     var displayTitle: String {
+        let detectedBrand = brand
         if let name = trimmed(displayName) { return name }
-        if let model = trimmed(modelType) { return "NIO \(model)" }
-        return "我的蔚来"
+        if let model = trimmed(modelType) { return "\(detectedBrand.modelNamePrefix) \(model)" }
+        return detectedBrand.fallbackVehicleTitle
     }
 
     /// Bundled artwork only exists for models shipped with the app; every other
@@ -676,15 +681,7 @@ struct NearestStationLive: Decodable, Sendable {
     /// Same presentation model as a station fetched through a saved request.
     func stationSnapshot() -> SwapStationSnapshot {
         let batteries = batteryReadiness.enumerated().map { index, entry -> BatteryModel in
-            let type: String
-            switch entry.capacityKwh {
-            case 70: type = "70 kWh"
-            case 75: type = "75 kWh"
-            case 100: type = "100 kWh"
-            case 102: type = "102 kWh"
-            case 150: type = "150 kWh"
-            default: type = "其他电池"
-            }
+            let type = BatteryTierCatalog.label(capacityKwh: entry.capacityKwh)
             let slot = entry.slotID ?? 0
             let trimmedID = entry.batteryID?.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedID = (trimmedID?.isEmpty == false ? trimmedID : nil) ?? "slot-\(slot)-\(index)"
@@ -760,8 +757,8 @@ enum BackendClientError: LocalizedError, Equatable {
             switch code {
             case "vehicle_not_configured": return "服务端尚未配置车辆信息。"
             case "login_not_configured": return "服务端尚未启用短信登录（需配置 API_KEY 与 NIO_DEVICE_ID）。"
-            case "nio_login_rejected": return "蔚来登录被拒绝：\(message)"
-            case "nio_login_upstream_error": return "蔚来登录上游请求失败，请稍后重试。"
+            case "nio_login_rejected": return "账号登录被拒绝：\(message)"
+            case "nio_login_upstream_error": return "蔚来 / 乐道登录上游请求失败，请稍后重试。"
             case "station_template_not_configured": return "服务端尚未配置换电站查询模板。"
             case "station_not_configured": return "服务端尚未配置换电站轮询。"
             case "database_error": return "后端数据库暂时不可用，请稍后重试。"
@@ -777,7 +774,7 @@ enum BackendClientError: LocalizedError, Equatable {
             case "vehicle_changed": return "当前绑定车辆已变更，请重新发起发送。"
             case "invalid_btn_action": return "所选弹窗操作无效，请重新发送。"
             case "invalid_send_route_input": return "路线或目的地信息不完整，请检查后重试。"
-            case "send_route_rejected": return "蔚来云端拒绝了发送路线请求：\(message)"
+            case "send_route_rejected": return "云端拒绝了发送路线请求：\(message)"
             default: return "\(message)（HTTP \(status) · \(code)）"
             }
         case .upstreamFailure(let code): return "NIO 上游返回失败状态：\(code)。"
@@ -1927,7 +1924,7 @@ struct BackendClient: Sendable {
 
     func fetchDashboard() async throws -> VehicleDashboard {
         async let status = fetchVehicleStatus()
-        async let widget = fetchWidgetInfo()
+        async let widget = fetchWidgetInfoIfAvailable()
         return try await makeDashboard(status: status, widget: widget)
     }
 
@@ -2136,6 +2133,15 @@ struct BackendClient: Sendable {
         try await fetch(path: "api/v1/vehicle/widget-info")
     }
 
+    /// The widget payload is enrichment only; `/vehicle/status` carries the
+    /// authoritative state. ONVO (乐道) vehicles do not expose NIO's widget
+    /// endpoint at all, and the backend reports that upstream failure as a
+    /// 404/502, so treat a missing widget as "no enrichment" instead of failing
+    /// the whole dashboard refresh.
+    func fetchWidgetInfoIfAvailable() async -> NIOWidgetInfoResponse? {
+        try? await fetchWidgetInfo()
+    }
+
     func fetchVehicleHistory(limit: Int = 2000) async throws -> VehicleSnapshotPage {
         try await fetch(path: "api/v1/vehicle/history?limit=\(min(max(limit, 1), 2000))")
     }
@@ -2285,9 +2291,7 @@ struct BackendClient: Sendable {
         stationLongitude: Double? = nil
     ) throws -> URLRequest {
         let trimmedStationID = stationID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmedStationID.hasPrefix("PS-NIO-"),
-              trimmedStationID.count > "PS-NIO-".count,
-              trimmedStationID.count <= 128,
+        guard StationAPIProfile.all.contains(where: { $0.isValidStationID(trimmedStationID) }),
               latitude.isFinite, longitude.isFinite,
               (-90.0...90.0).contains(latitude),
               (-180.0...180.0).contains(longitude) else {
@@ -2613,19 +2617,21 @@ struct BackendClient: Sendable {
 
     func makeDashboard(
         status: NIOVehicleStatusResponse,
-        widget: NIOWidgetInfoResponse
+        widget: NIOWidgetInfoResponse?
     ) throws -> VehicleDashboard {
         guard status.resultCode == "success" else {
             throw BackendClientError.upstreamFailure(status.resultCode)
         }
-        guard widget.resultCode == "success" else {
-            throw BackendClientError.upstreamFailure(widget.resultCode)
-        }
-        guard status.data.vehicleID == widget.data.status.vehicleID else {
-            throw BackendClientError.vehicleMismatch
+        if let widget {
+            guard widget.resultCode == "success" else {
+                throw BackendClientError.upstreamFailure(widget.resultCode)
+            }
+            guard status.data.vehicleID == widget.data.status.vehicleID else {
+                throw BackendClientError.vehicleMismatch
+            }
         }
 
-        let widgetStatus = widget.data.status
+        let widgetStatus = widget?.data.status
         let statusSOC = status.data.socStatus
         let position = status.data.positionStatus
         let coordinate = position.flatMap { position -> VehicleCoordinate? in
@@ -2634,7 +2640,7 @@ struct BackendClient: Sendable {
             return value.isValid ? value : nil
         }
         let statusSpecial = status.data.specialStatus
-        let widgetSpecial = widgetStatus.specialStatus
+        let widgetSpecial = widgetStatus?.specialStatus
         let fotaStatusCode = statusSpecial?.fotaStatus ?? widgetSpecial?.fotaStatus
         let mergedSpecialFields: [String: String]? = {
             var merged = widgetSpecial?.rawFields ?? [:]
@@ -2646,12 +2652,12 @@ struct BackendClient: Sendable {
         return VehicleDashboard(
             vehicleID: status.data.vehicleID,
             isConnected: status.data.connectionStatus?.connected
-                ?? widgetStatus.connectionStatus?.connected
+                ?? widgetStatus?.connectionStatus?.connected
                 ?? false,
             stateCode: status.data.exteriorStatus?.vehicleState
-                ?? widgetStatus.exteriorStatus?.vehicleState,
+                ?? widgetStatus?.exteriorStatus?.vehicleState,
             mileage: status.data.exteriorStatus?.mileage
-                ?? widgetStatus.exteriorStatus?.mileage,
+                ?? widgetStatus?.exteriorStatus?.mileage,
             isSwapping: (statusSpecial?.swapping ?? widgetSpecial?.swapping ?? 0) != 0,
             isRepairing: (statusSpecial?.repairing ?? widgetSpecial?.repairing ?? 0) != 0,
             fotaStatusCode: fotaStatusCode,
@@ -2666,22 +2672,22 @@ struct BackendClient: Sendable {
             svtSampledAt: (statusSpecial?.svtSampleTime ?? widgetSpecial?.svtSampleTime)
                 .flatMap(Self.positiveDateFromUnixTimestamp),
             rawSpecialStatusFields: mergedSpecialFields,
-            stateOfCharge: statusSOC?.soc ?? widgetStatus.socStatus?.soc,
-            remainingRange: statusSOC?.remainingRange ?? widgetStatus.socStatus?.remainingRange,
+            stateOfCharge: statusSOC?.soc ?? widgetStatus?.socStatus?.soc,
+            remainingRange: statusSOC?.remainingRange ?? widgetStatus?.socStatus?.remainingRange,
             remainingActualRange: statusSOC?.remainingActualRange
-                ?? widgetStatus.socStatus?.remainingActualRange,
-            chargeStateCode: statusSOC?.chargeState ?? widgetStatus.socStatus?.chargeState,
-            chargingCurrent: statusSOC?.chargingCurrent ?? widgetStatus.socStatus?.chargingCurrent,
-            chargingPower: statusSOC?.chargingPower ?? widgetStatus.socStatus?.chargingPower,
-            chargingVoltage: statusSOC?.chargingVoltage ?? widgetStatus.socStatus?.chargingVoltage,
+                ?? widgetStatus?.socStatus?.remainingActualRange,
+            chargeStateCode: statusSOC?.chargeState ?? widgetStatus?.socStatus?.chargeState,
+            chargingCurrent: statusSOC?.chargingCurrent ?? widgetStatus?.socStatus?.chargingCurrent,
+            chargingPower: statusSOC?.chargingPower ?? widgetStatus?.socStatus?.chargingPower,
+            chargingVoltage: statusSOC?.chargingVoltage ?? widgetStatus?.socStatus?.chargingVoltage,
             chargeLimitPercent: statusSOC?.maxSOCEnabled == true
                 ? statusSOC?.maxSOC
-                : (widgetStatus.socStatus?.maxSOCEnabled == true
-                    ? widgetStatus.socStatus?.maxSOC
+                : (widgetStatus?.socStatus?.maxSOCEnabled == true
+                    ? widgetStatus?.socStatus?.maxSOC
                     : nil),
-            batterySampledAt: (statusSOC?.sampleTime ?? widgetStatus.socStatus?.sampleTime)
+            batterySampledAt: (statusSOC?.sampleTime ?? widgetStatus?.socStatus?.sampleTime)
                 .flatMap(Self.dateFromUnixTimestamp),
-            lockStatusCode: widgetStatus.doorStatus?.vehicleLockStatus,
+            lockStatusCode: widgetStatus?.doorStatus?.vehicleLockStatus,
             location: coordinate,
             locationSampledAt: position?.sampleTime.flatMap(Self.dateFromUnixTimestamp),
             insideTemperature: status.data.hvacStatus?.temperature,

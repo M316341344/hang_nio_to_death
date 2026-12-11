@@ -42,8 +42,9 @@ final class StationViewModel: ObservableObject {
     #endif
 
     static let batteryFilterKey = "stationPreferredBatteryType"
-    static let allBatteryTypes = "全部"
-    static let batteryFilterOptions = [allBatteryTypes, "75 kWh", "70 kWh", "70/75 kWh", "100 kWh", "102 kWh", "150 kWh"]
+    static let allBatteryTypes = BatteryTierCatalog.allTypes
+    /// NIO (70/75/100/102/150 kWh) and ONVO (60/85 kWh) tiers share one list.
+    static let batteryFilterOptions = BatteryTierCatalog.filterOptions
 
     /// The battery tier the vehicle actually swaps to, chosen in settings.
     static var preferredBatteryTypeSetting: String {
@@ -59,15 +60,6 @@ final class StationViewModel: ObservableObject {
         objectWillChange.send()
     }
 
-    private static let batteryGroupPriority: [String: Int] = [
-        "75 kWh": 0,
-        "70 kWh": 1,
-        "70/75 kWh": 2,
-        "100 kWh": 3,
-        "102 kWh": 4,
-        "150 kWh": 5
-    ]
-
     var availableBatteryFilterOptions: [String] {
         var names = Set(batteries.map(\.groupName))
         let current = preferredBatteryType
@@ -75,8 +67,8 @@ final class StationViewModel: ObservableObject {
             names.insert(current)
         }
         let sortedNames = names.sorted { lhsName, rhsName in
-            let lhs = Self.batteryGroupPriority[lhsName] ?? 99
-            let rhs = Self.batteryGroupPriority[rhsName] ?? 99
+            let lhs = BatteryTierCatalog.sortRank(lhsName)
+            let rhs = BatteryTierCatalog.sortRank(rhsName)
             return lhs == rhs ? lhsName < rhsName : lhs < rhs
         }
         return [Self.allBatteryTypes] + sortedNames
@@ -156,18 +148,10 @@ final class StationViewModel: ObservableObject {
 
     var groupedBatteries: [(name: String, batteries: [BatteryModel])] {
         let groups = Dictionary(grouping: visibleBatteries, by: \.groupName)
-        let priority = [
-            "75 kWh": 0,
-            "70 kWh": 1,
-            "70/75 kWh": 2,
-            "100 kWh": 3,
-            "102 kWh": 4,
-            "150 kWh": 5
-        ]
         return groups.map { (name: $0.key, batteries: $0.value) }
             .sorted {
-                let lhs = priority[$0.name] ?? 99
-                let rhs = priority[$1.name] ?? 99
+                let lhs = BatteryTierCatalog.sortRank($0.name)
+                let rhs = BatteryTierCatalog.sortRank($1.name)
                 return lhs == rhs ? $0.name < $1.name : lhs < rhs
             }
     }

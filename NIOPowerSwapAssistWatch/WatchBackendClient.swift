@@ -16,7 +16,10 @@ struct WatchVehicleProfile: Decodable, Equatable, Sendable {
             return name
         }
         if let model = modelType?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
-            return "NIO \(model)"
+            // ONVO (乐道) models are L60/L90; everything else stays NIO.
+            let lowercased = model.lowercased()
+            let prefix = lowercased.hasPrefix("l60") || lowercased.hasPrefix("l90") ? "乐道" : "NIO"
+            return "\(prefix) \(model)"
         }
         return "我的蔚来"
     }

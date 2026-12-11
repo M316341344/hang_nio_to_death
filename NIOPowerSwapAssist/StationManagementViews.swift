@@ -459,7 +459,7 @@ struct NearbyStationsSheetView: View {
                                 ContentUnavailableView(
                                     "附近暂无换电站",
                                     systemImage: "bolt.car",
-                                    description: Text("当前视野范围内未返回蔚来换电站，可刷新重试。")
+                                    description: Text("当前视野范围内未返回换电站，可刷新重试。")
                                 )
                                 .nioCard(cornerRadius: 20, padding: 20)
                             } else {
